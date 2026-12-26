@@ -1,7 +1,6 @@
 from django.shortcuts import render
 from django.http import HttpResponseRedirect
-# <HINT> Import any new Models here
-from .models import Course, Enrollment
+from .models import Course, Enrollment, Choice, Submission
 from django.contrib.auth.models import User
 from django.shortcuts import get_object_or_404, render, redirect
 from django.urls import reverse
@@ -103,14 +102,25 @@ def enroll(request, course_id):
     return HttpResponseRedirect(reverse(viewname='onlinecourse:course_details', args=(course.id,)))
 
 
-# <HINT> Create a submit view to create an exam submission record for a course enrollment,
-# you may implement it based on following logic:
-         # Get user and course object, then get the associated enrollment object created when the user enrolled the course
-         # Create a submission object referring to the enrollment
-         # Collect the selected choices from exam form
-         # Add each selected choice object to the submission object
-         # Redirect to show_exam_result with the submission id
-#def submit(request, course_id):
+# Create an exam submission for the learner enrolled in the course
+def submit(request, course_id):
+    course = get_object_or_404(Course, pk=course_id)
+    user = request.user
+    if not user.is_authenticated:
+        return redirect('onlinecourse:login')
+
+    enrollment = Enrollment.objects.filter(user=user, course=course).first()
+    if request.method != 'POST' or enrollment is None:
+        return redirect('onlinecourse:course_details', pk=course.id)
+
+    # Save the selected choices that belong to this course
+    submission = Submission.objects.create(enrollment=enrollment)
+    choices = Choice.objects.filter(
+        id__in=extract_answers(request), question__course=course)
+    submission.choices.set(choices)
+
+    return HttpResponseRedirect(reverse(
+        viewname='onlinecourse:show_exam_result', args=(course.id, submission.id)))
 
 
 # An example method to collect the selected choices from the exam form from the request object
@@ -124,13 +134,41 @@ def extract_answers(request):
    return submitted_anwsers
 
 
-# <HINT> Create an exam result view to check if learner passed exam and show their question results and result for each question,
-# you may implement it based on the following logic:
-        # Get course and submission based on their ids
-        # Get the selected choice ids from the submission record
-        # For each selected choice, check if it is a correct answer or not
-        # Calculate the total score
-#def show_exam_result(request, course_id, submission_id):
+# Calculate the score of a submission and show the result of each question
+def show_exam_result(request, course_id, submission_id):
+    course = get_object_or_404(Course, pk=course_id)
+    if not request.user.is_authenticated:
+        return redirect('onlinecourse:login')
+
+    # Learners can only see their own submissions
+    submission = get_object_or_404(
+        Submission, pk=submission_id,
+        enrollment__course=course, enrollment__user=request.user)
+    selected_ids = list(submission.choices.values_list('id', flat=True))
+
+    total_score = 0
+    possible_score = 0
+    question_results = []
+    for question in course.question_set.all():
+        possible_score += question.grade
+        is_correct = question.is_get_score(selected_ids)
+        if is_correct:
+            total_score += question.grade
+        question_results.append({'question': question, 'is_correct': is_correct})
+
+    # Final grade as a percentage
+    grade = round(total_score / possible_score * 100) if possible_score else 0
+
+    context = {
+        'course': course,
+        'submission': submission,
+        'selected_ids': selected_ids,
+        'question_results': question_results,
+        'total_score': total_score,
+        'possible_score': possible_score,
+        'grade': grade,
+    }
+    return render(request, 'onlinecourse/exam_result_bootstrap.html', context)
 
 
 
